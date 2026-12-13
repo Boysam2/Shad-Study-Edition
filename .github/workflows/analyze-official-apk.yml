@@ -1,10 +1,10 @@
-name: Analyze Official Shad APK
+name: Analyze Shad APK
 
 on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "Official Shad APK URL"
+        description: "Exact official Shad URL or the configured Hugging Face file URL"
         required: true
         type: string
         default: "https://shad.ir/static/apk/Shad_v4_0_1.apk"
@@ -37,15 +37,16 @@ jobs:
           import os
           from urllib.parse import urlparse
           url = os.environ["APK_URL"]
-          parsed = urlparse(url)
-          if (parsed.scheme != "https" or parsed.hostname != "shad.ir"
-              or parsed.path != "/static/apk/Shad_v4_0_1.apk"
-              or parsed.query or parsed.fragment or parsed.username or parsed.password):
-              raise SystemExit("Rejected: only the exact official Shad APK URL is allowed.")
+          allowed = {
+              "https://shad.ir/static/apk/Shad_v4_0_1.apk",
+              "https://huggingface.co/spaces/kokabtak/Upppfiz/resolve/main/Shad_v4_0_1.apk",
+          }
+          if url not in allowed:
+              raise SystemExit("Rejected: URL must exactly match the official Shad file or the configured Hugging Face file.")
           PY
           mkdir -p "$RUNNER_TEMP/shad-audit"
           effective_url="$(curl --fail --show-error --silent --location --max-redirs 5 \
-            --proto '=https' --tlsv1.2 --max-filesize 150000000 \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 --max-filesize 150000000 \
             --output "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" \
             --write-out '%{url_effective}' "$APK_URL")"
           export EFFECTIVE_URL="$effective_url"
@@ -53,11 +54,15 @@ jobs:
           import os
           from urllib.parse import urlparse
           u = urlparse(os.environ["EFFECTIVE_URL"])
-          if u.scheme != "https" or u.hostname not in {"shad.ir", "www.shad.ir"}:
-              raise SystemExit("Rejected redirect: download did not remain on the official Shad host.")
-          if u.path != "/static/apk/Shad_v4_0_1.apk":
-              raise SystemExit("Rejected redirect: unexpected APK path.")
+          allowed_hosts = {
+              "shad.ir", "www.shad.ir", "huggingface.co",
+              "cdn-lfs.huggingface.co", "cas-bridge.xethub.hf.co",
+              "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co",
+          }
+          if u.scheme != "https" or u.hostname not in allowed_hosts:
+              raise SystemExit("Rejected redirect: download left the approved Shad/Hugging Face delivery hosts.")
           PY
+          test -s "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk"
           sha256sum "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" | tee "$RUNNER_TEMP/shad-audit/sha256.txt"
           printf 'Downloaded URL: %s\n' "$effective_url" > "$RUNNER_TEMP/shad-audit/source.txt"
           printf 'APK is stored only on this temporary runner; it will not be committed or uploaded.\n' >> "$RUNNER_TEMP/shad-audit/source.txt"
