@@ -1,0 +1,89 @@
+name: Analyze Official Shad APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Official Shad APK URL (the default is the supplied official download)"
+        required: true
+        type: string
+        default: "https://shad.ir/static/apk/Shad_v4_0_1.apk"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout engineering tools
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate URL and download to temporary runner storage
+        id: download
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+          url = os.environ["APK_URL"]
+          parsed = urlparse(url)
+          if (parsed.scheme != "https" or parsed.hostname != "shad.ir"
+              or parsed.path != "/static/apk/Shad_v4_0_1.apk"
+              or parsed.query or parsed.fragment or parsed.username or parsed.password):
+              raise SystemExit("Rejected: only the exact official Shad APK URL is allowed.")
+          PY
+          mkdir -p "$RUNNER_TEMP/shad-audit"
+          effective_url="$(curl --fail --show-error --silent --location --max-redirs 5 \
+            --proto '=https' --tlsv1.2 --max-filesize 150000000 \
+            --output "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" \
+            --write-out '%{url_effective}' "$APK_URL")"
+          export EFFECTIVE_URL="$effective_url"
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+          u = urlparse(os.environ["EFFECTIVE_URL"])
+          if u.scheme != "https" or u.hostname not in {"shad.ir", "www.shad.ir"}:
+              raise SystemExit("Rejected redirect: download did not remain on the official Shad host.")
+          if u.path != "/static/apk/Shad_v4_0_1.apk":
+              raise SystemExit("Rejected redirect: unexpected APK path.")
+          PY
+          sha256sum "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" | tee "$RUNNER_TEMP/shad-audit/sha256.txt"
+          printf 'Downloaded URL: %s\n' "$effective_url" > "$RUNNER_TEMP/shad-audit/source.txt"
+          printf 'APK is stored only on this temporary runner; it will not be committed or uploaded.\n' >> "$RUNNER_TEMP/shad-audit/source.txt"
+
+      - name: Run read-only APK integrity audit
+        id: audit
+        run: |
+          set +e
+          python tools/apk_integrity.py "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" \
+            --json "$RUNNER_TEMP/shad-audit/apk-integrity.json"
+          status=$?
+          echo "audit_status=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload audit report only (never the APK)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shad-apk-audit-report
+          path: |
+            ${{ runner.temp }}/shad-audit/apk-integrity.json
+            ${{ runner.temp }}/shad-audit/sha256.txt
+            ${{ runner.temp }}/shad-audit/source.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail the quality gate if the APK is damaged
+        if: steps.audit.outputs.audit_status != '0'
+        run: |
+          echo "APK integrity audit failed. No APK was modified, committed, or published."
+          exit 1
