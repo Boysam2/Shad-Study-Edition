@@ -54,13 +54,18 @@ jobs:
           import os
           from urllib.parse import urlparse
           u = urlparse(os.environ["EFFECTIVE_URL"])
-          allowed_hosts = {
-              "shad.ir", "www.shad.ir", "huggingface.co",
-              "cdn-lfs.huggingface.co", "cas-bridge.xethub.hf.co",
-              "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co",
-          }
-          if u.scheme != "https" or u.hostname not in allowed_hosts:
-              raise SystemExit("Rejected redirect: download left the approved Shad/Hugging Face delivery hosts.")
+          host = (u.hostname or "").lower()
+          approved_host = (
+              host in {"shad.ir", "www.shad.ir", "huggingface.co"}
+              or host.endswith(".huggingface.co")
+              or host == "hf.co"
+              or host.endswith(".hf.co")
+          )
+          if u.scheme != "https" or not approved_host:
+              raise SystemExit(
+                  f"Rejected redirect to unapproved host: {host or '(missing host)'}. "
+                  "Only Shad and Hugging Face delivery domains are allowed."
+              )
           PY
           test -s "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk"
           sha256sum "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" | tee "$RUNNER_TEMP/shad-audit/sha256.txt"
