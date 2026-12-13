@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "Exact official Shad URL or the configured Hugging Face file URL"
+        description: "Any public HTTPS URL serving the APK (redirects are checked)"
         required: true
         type: string
         default: "https://shad.ir/static/apk/Shad_v4_0_1.apk"
@@ -27,50 +27,74 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate URL and download to temporary runner storage
-        id: download
+      - name: Validate public HTTPS URL and download to temporary runner storage
         env:
           APK_URL: ${{ inputs.apk_url }}
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os
-          from urllib.parse import urlparse
-          url = os.environ["APK_URL"]
-          allowed = {
-              "https://shad.ir/static/apk/Shad_v4_0_1.apk",
-              "https://huggingface.co/spaces/kokabtak/Upppfiz/resolve/main/Shad_v4_0_1.apk",
-          }
-          if url not in allowed:
-              raise SystemExit("Rejected: URL must exactly match the official Shad file or the configured Hugging Face file.")
-          PY
           mkdir -p "$RUNNER_TEMP/shad-audit"
-          effective_url="$(curl --fail --show-error --silent --location --max-redirs 5 \
-            --proto '=https' --proto-redir '=https' --tlsv1.2 --max-filesize 150000000 \
-            --output "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" \
-            --write-out '%{url_effective}' "$APK_URL")"
-          export EFFECTIVE_URL="$effective_url"
           python - <<'PY'
-          import os
+          import ipaddress, os, socket
           from urllib.parse import urlparse
-          u = urlparse(os.environ["EFFECTIVE_URL"])
-          host = (u.hostname or "").lower()
-          approved_host = (
-              host in {"shad.ir", "www.shad.ir", "huggingface.co"}
-              or host.endswith(".huggingface.co")
-              or host == "hf.co"
-              or host.endswith(".hf.co")
-          )
-          if u.scheme != "https" or not approved_host:
-              raise SystemExit(
-                  f"Rejected redirect to unapproved host: {host or '(missing host)'}. "
-                  "Only Shad and Hugging Face delivery domains are allowed."
-              )
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          
+          MAX_BYTES = 150_000_000
+          current_url = os.environ["APK_URL"].strip()
+          
+          def validate(url):
+              u = urlparse(url)
+              if u.scheme != "https" or not u.hostname or u.username or u.password:
+                  raise ValueError("Only public HTTPS URLs without embedded credentials are accepted.")
+              if u.port not in (None, 443):
+                  raise ValueError("Only the standard HTTPS port (443) is accepted.")
+              host = u.hostname.rstrip(".").lower()
+              if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+                  raise ValueError("Local and internal hostnames are blocked.")
+              try:
+                  ip = ipaddress.ip_address(host)
+              except ValueError:
+                  infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                  addresses = {ipaddress.ip_address(info[4][0]) for info in infos}
+                  if not addresses or any(not addr.is_global for addr in addresses):
+                      raise ValueError("The host must resolve only to public IP addresses.")
+              else:
+                  if not ip.is_global:
+                      raise ValueError("Private, loopback, and reserved IP addresses are blocked.")
+              return url
+          
+          class SafeRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  validate(newurl)
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          
+          validate(current_url)
+          opener = build_opener(SafeRedirect())
+          req = Request(current_url, headers={"User-Agent": "Shad-Study-APK-Auditor/1.0"})
+          target = os.path.join(os.environ["RUNNER_TEMP"], "shad-audit", "Shad_v4_0_1.apk")
+          with opener.open(req, timeout=45) as response:
+              final_url = response.geturl()
+              validate(final_url)
+              length = response.headers.get("Content-Length")
+              if length and int(length) > MAX_BYTES:
+                  raise SystemExit("APK exceeds the 150 MB download limit.")
+              total = 0
+              with open(target, "wb") as out:
+                  while True:
+                      chunk = response.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      total += len(chunk)
+                      if total > MAX_BYTES:
+                          raise SystemExit("APK exceeds the 150 MB download limit.")
+                      out.write(chunk)
+          if total == 0:
+              raise SystemExit("The URL returned an empty file.")
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "shad-audit", "source.txt"), "w") as f:
+              f.write(f"Requested URL: {current_url}\\nFinal URL: {final_url}\\n")
+              f.write("APK remains only on the temporary runner; it is not committed or uploaded.\\n")
+          print(f"Downloaded {total} bytes from validated HTTPS URL.")
           PY
-          test -s "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk"
           sha256sum "$RUNNER_TEMP/shad-audit/Shad_v4_0_1.apk" | tee "$RUNNER_TEMP/shad-audit/sha256.txt"
-          printf 'Downloaded URL: %s\n' "$effective_url" > "$RUNNER_TEMP/shad-audit/source.txt"
-          printf 'APK is stored only on this temporary runner; it will not be committed or uploaded.\n' >> "$RUNNER_TEMP/shad-audit/source.txt"
 
       - name: Run read-only APK integrity audit
         id: audit
