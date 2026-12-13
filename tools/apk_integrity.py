@@ -8,7 +8,7 @@ import json
 import zipfile
 from pathlib import Path
 
-LOCAL_HEADER = b"PK\\x03\\x04"
+LOCAL_HEADER = b"PK\x03\x04"
 
 
 def sha256(path: Path) -> str:
@@ -57,7 +57,7 @@ def main() -> int:
     result = inspect(args.apk)
     rendered = json.dumps(result, indent=2, ensure_ascii=False)
     if args.json:
-        args.json.write_text(rendered + "\\n", encoding="utf-8")
+        args.json.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
     return 0 if result["archive_test"] == "passed" else 2
 
