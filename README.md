@@ -33,7 +33,7 @@ The supplied `Shad_v4_0_1.apk` audit recorded SHA-256
 | Stage | Status |
 |---|---|
 | Repository access and baseline | PASS |
-| Initial engineering scaffold | IN PROGRESS |
+| Initial engineering scaffold | PASS |
 | Healthy APK/source acquisition | BLOCKED |
 | Manifest/resource/navigation review | BLOCKED |
 | Reversible study-mode implementation | NOT STARTED |
